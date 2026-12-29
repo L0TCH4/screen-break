@@ -15,6 +15,8 @@ import android.view.WindowManager
 import android.widget.*
 
 class UsageService : Service() {
+    companion object { var running = false }
+
     private lateinit var timer: UsageTimer
     private val handler = Handler(Looper.getMainLooper())
     private var overlay: LinearLayout? = null
@@ -42,7 +44,10 @@ class UsageService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        running = true
         timer = UsageTimer(this)
+        getSystemService(NotificationManager::class.java).createNotificationChannel(
+            NotificationChannel("warn", "残り時間のお知らせ", NotificationManager.IMPORTANCE_HIGH))
         getSystemService(NotificationManager::class.java).createNotificationChannel(
             NotificationChannel("timer", "利用時間", NotificationManager.IMPORTANCE_LOW))
         if (Build.VERSION.SDK_INT >= 34)
@@ -59,6 +64,7 @@ class UsageService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int) = START_STICKY
 
     override fun onDestroy() {
+        running = false
         handler.removeCallbacks(loop)
         unregisterReceiver(screen)
         hide()
@@ -68,7 +74,13 @@ class UsageService : Service() {
     private fun update() {
         val active = getSystemService(PowerManager::class.java).isInteractive &&
             !getSystemService(KeyguardManager::class.java).isKeyguardLocked
+        val before = timer.used
         timer.tick(active)
+        // 今回の更新で境目をまたいだら通知する
+        listOf(60, 30, 15, 10, 5).forEach { min ->
+            val at = LIMIT_MS - min * 60_000L
+            if (at > 0 && before < at && timer.used >= at) warn(min)
+        }
         // 着信・通話中と緊急電話の猶予中はブロックしない
         val exempt = audio.mode != AudioManager.MODE_NORMAL ||
             SystemClock.elapsedRealtime() < emergencyUntil
@@ -77,8 +89,21 @@ class UsageService : Service() {
         getSystemService(NotificationManager::class.java).notify(1, notification())
     }
 
+    private fun warn(min: Int) {
+        val label = if (min == 60) "あと1時間" else "あと${min}分"
+        getSystemService(NotificationManager::class.java).notify(2,
+            Notification.Builder(this, "warn")
+                .setSmallIcon(R.drawable.ic_fg)
+                .setColor(ACCENT)
+                .setContentTitle(label)
+                .setContentText("${label}で休憩の時間になります")
+                .setAutoCancel(true)
+                .setTimeoutAfter(60_000)
+                .build())
+    }
+
     private fun notification() = Notification.Builder(this, "timer")
-        .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+        .setSmallIcon(R.drawable.ic_fg)
         .setContentTitle("利用時間 ${format(timer.used)}")
         .setOngoing(true).setOnlyAlertOnce(true)
         .build()
@@ -90,22 +115,24 @@ class UsageService : Service() {
 
     private fun show() {
         if (overlay != null || !Settings.canDrawOverlays(this)) return
-        countdown = text("", 28f)
+        countdown = text("", 22f).apply { setTextColor(ACCENT) }
         val view = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
-            setBackgroundColor(Color.BLACK)
+            background = gradient()
+            setPadding(dp(32), dp(32), dp(32), dp(32))
+            addView(ImageView(context).apply { setImageResource(R.drawable.ic_fg) },
+                LinearLayout.LayoutParams(dp(128), dp(128)))
             addView(text("休憩の時間です", 32f))
             addView(text("2時間利用しました。\nスマホを置いて休みましょう。", 18f))
             addView(countdown)
-            addView(Button(context).apply {
-                text = "緊急電話(60秒解除)"
+            addView(pill("緊急電話(60秒解除)", false).apply {
                 setOnClickListener {
                     emergencyUntil = SystemClock.elapsedRealtime() + 60_000
                     hide()
                     startActivity(Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
                 }
-            }, LinearLayout.LayoutParams(-2, -2))
+            }, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(32) })
         }
         val params = WindowManager.LayoutParams(
             -1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
