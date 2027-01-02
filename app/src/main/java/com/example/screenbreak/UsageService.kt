@@ -21,7 +21,6 @@ class UsageService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var overlay: LinearLayout? = null
     private lateinit var countdown: TextView
-    private var emergencyUntil = 0L
 
     private val audio by lazy { getSystemService(AudioManager::class.java) }
     private val focus by lazy {
@@ -81,9 +80,8 @@ class UsageService : Service() {
             val at = LIMIT_MS - min * 60_000L
             if (at > 0 && before < at && timer.used >= at) warn(min)
         }
-        // 着信・通話中と緊急電話の猶予中はブロックしない
-        val exempt = audio.mode != AudioManager.MODE_NORMAL ||
-            SystemClock.elapsedRealtime() < emergencyUntil
+        // 着信・通話中はブロックしない
+        val exempt = audio.mode != AudioManager.MODE_NORMAL
         if (timer.blocked && active && !exempt) show() else hide()
         if (overlay != null) countdown.text = "リセットまで ${format(timer.resetIn)}"
         getSystemService(NotificationManager::class.java).notify(1, notification())
@@ -126,13 +124,6 @@ class UsageService : Service() {
             addView(text("休憩の時間です", 32f))
             addView(text("2時間利用しました。\nスマホを置いて休みましょう。", 18f))
             addView(countdown)
-            addView(pill("緊急電話(60秒解除)", false).apply {
-                setOnClickListener {
-                    emergencyUntil = SystemClock.elapsedRealtime() + 60_000
-                    hide()
-                    startActivity(Intent(Intent.ACTION_DIAL).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-                }
-            }, LinearLayout.LayoutParams(-1, dp(56)).apply { topMargin = dp(32) })
         }
         val params = WindowManager.LayoutParams(
             -1, -1, WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
